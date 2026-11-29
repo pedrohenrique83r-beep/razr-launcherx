@@ -92,7 +92,7 @@ jobs:
           url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/${OPENORBIS_VERSION}.tar.gz"
 
           echo "Downloading OpenOrbis ${OPENORBIS_VERSION}..."
-          curl --fail --location --retry 3 --retry-all-errors "$url" --output "$archive"
+          curl --fail --location --retry 3 "$url" --output "$archive"
 
           rm -rf "$sdk"
           mkdir -p "$sdk"
@@ -116,7 +116,7 @@ jobs:
           # LibOrbisPkg publishes the Linux command-line PKG/SFO tool separately.
           pkgtool_zip="$RUNNER_TEMP/PkgTool.Core-linux-x64-0.2.231.zip"
           pkgtool_url='https://github.com/maxton/LibOrbisPkg/releases/download/v0.2/PkgTool.Core-linux-x64-0.2.231.zip'
-          curl --fail --location --retry 3 --retry-all-errors "$pkgtool_url" --output "$pkgtool_zip"
+          curl --fail --location --retry 3 "$pkgtool_url" --output "$pkgtool_zip"
           unzip -oq "$pkgtool_zip" -d "$sdk/bin/linux"
           chmod +x "$sdk/bin/linux/PkgTool.Core"
 
