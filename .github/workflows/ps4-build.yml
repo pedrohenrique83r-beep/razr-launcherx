@@ -21,10 +21,6 @@ jobs:
       CCACHE_COMPRESS: '1'
     
     steps:
-      - name: Cancel Previous Runs
-        uses: sty cancel-previous-runs@v1
-        with:
-          access_token: ${{ secrets.GITHUB_TOKEN }}
       
       - name: Checkout Repository
         uses: actions/checkout@v4
