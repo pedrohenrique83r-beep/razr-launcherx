@@ -197,8 +197,8 @@ jobs:
             echo "param.sfo copied from ps4_project"
           else
             cat > /workspace/RAZR-Launcher/ps4_build/sce_sys/param.sfo << 'SFOEOF'
-APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
-SFOEOF
+            APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
+            SFOEOF
             echo "param.sfo created with default values"
           fi
           
@@ -230,17 +230,17 @@ SFOEOF
             echo "eboot.xml copied from ps4_project"
           else
             cat > /workspace/RAZR-Launcher/ps4_build/sce_sys/eboot.xml << 'XMLEOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<ebootsys>
-  <app_version>1.00</app_version>
-  <ui_version>1.00</ui_version>
-  <os_version>9.00</os_version>
-  <category>HOMEBREW</category>
-  <osd>
-    <component>RAZR Launcher</component>
-  </osd>
-</ebootsys>
-XMLEOF
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ebootsys>
+            <app_version>1.00</app_version>
+            <ui_version>1.00</ui_version>
+            <os_version>9.00</os_version>
+            <category>HOMEBREW</category>
+            <osd>
+            <component>RAZR Launcher</component>
+            </osd>
+            </ebootsys>
+            XMLEOF
           fi
           
           echo "=== PS4 package structure created ==="
@@ -273,8 +273,8 @@ XMLEOF
             
             # Copy param.sfo
             cat > /workspace/RAZR-Launcher/pkg_work/sce_sys/param.sfo << 'SFOEOF'
-APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
-SFOEOF
+            APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
+            SFOEOF
             
             # Copy eboot.bin if available
             if [ -f /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin ]; then
@@ -286,17 +286,17 @@ SFOEOF
             
             # Copy eboot.xml
             cat > /workspace/RAZR-Launcher/pkg_work/sce_sys/eboot.xml << 'XMLEOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<ebootsys>
-  <app_version>1.00</app_version>
-  <ui_version>1.00</ui_version>
-  <os_version>9.00</os_version>
-  <category>HOMEBREW</category>
-  <osd>
-    <component>RAZR Launcher</component>
-  </osd>
-</ebootsys>
-XMLEOF
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ebootsys>
+            <app_version>1.00</app_version>
+            <ui_version>1.00</ui_version>
+            <os_version>9.00</os_version>
+            <category>HOMEBREW</category>
+            <osd>
+            <component>RAZR Launcher</component>
+            </osd>
+            </ebootsys>
+            XMLEOF
             
             # Create PKG as tar.gz (minimal structure)
             cd /workspace/RAZR-Launcher/pkg_work
