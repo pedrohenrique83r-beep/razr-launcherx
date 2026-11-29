@@ -180,7 +180,7 @@ jobs:
           fi
       
       - name: Create PS4 Package Structure
-        if: env.OPENORBIS_TOOLCHAIN_ROOT != ""
+        if: ${{ env.OPENORBIS_TOOLCHAIN_ROOT != '' }}
         run: |
           echo "=== Creating PS4 package structure ==="
           mkdir -p /workspace/RAZR-Launcher/ps4_build/sce_sys
