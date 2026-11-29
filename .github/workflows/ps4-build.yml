@@ -1,10 +1,10 @@
 name: RAZR Launcher PS4 Build
 
-on:
+'on':
   workflow_dispatch:
     inputs:
       build_type:
-        description: Build type
+        description: Build configuration
         type: choice
         options:
           - Release
@@ -23,107 +23,134 @@ jobs:
   ps4-build:
     name: Build and package RAZR Launcher for PS4
     runs-on: ubuntu-24.04
-    container:
-      image: ubuntu:20.04
     timeout-minutes: 90
+
+    # Official OpenOrbis image supplies the matching Ubuntu/LLVM runtime.
+    # We refresh the SDK below to the pinned v0.5.4 release.
+    container:
+      image: openorbisofficial/toolchain:latest
+      options: --user root
+
     env:
-      OO_PS4_TOOLCHAIN: ${{ runner.temp }}/OpenOrbisSDK
-      BUILD_TYPE: ${{ inputs.build_type || 'Release' }}
+      OO_PS4_TOOLCHAIN: /lib/OpenOrbisSDK
+      OPENORBIS_VERSION: v0.5.4
+      BUILD_TYPE: ${{ github.event.inputs.build_type || 'Release' }}
       TITLE_ID: RZLR00001
       TITLE_NAME: RAZR Launcher
       APP_VERSION: '01.00'
       CONTENT_LABEL: RAZRLAUNCHER0001
-      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
+      PAID: '0x3800000000000011'
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Install build dependencies
+      - name: Install project build utilities
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential \
+          apt-get install -y --no-install-recommends \
             ca-certificates \
-            clang-12 \
             cmake \
             curl \
             file \
-            fonts-dejavu-core \
-            libicu66 \
-            libssl1.1 \
-            lld-12 \
-            llvm-12 \
-            make \
-            ninja-build \
+            git \
             python3 \
             python3-pil \
-            tar \
-            xz-utils
-          clang-12 --version
-          ld.lld-12 --version
+            unzip
+          rm -rf /var/lib/apt/lists/*
+
+          # The repository CMakeLists selects these unversioned names.
+          # The OpenOrbis image installs the versioned LLVM 12 binaries.
+          command -v clang >/dev/null 2>&1 || ln -sf "$(command -v clang-12)" /usr/local/bin/clang
+          command -v clang++ >/dev/null 2>&1 || ln -sf "$(command -v clang++-12)" /usr/local/bin/clang++
+          command -v ld.lld >/dev/null 2>&1 || ln -sf "$(command -v ld.lld-12)" /usr/local/bin/ld.lld
+
+          command -v clang
+          command -v clang++
+          command -v ld.lld
           cmake --version
 
-      - name: Download and verify OpenOrbis toolchain layout
+      - name: Verify project layout
         shell: bash
         run: |
-          set -euo pipefail
-          mkdir -p "$OO_PS4_TOOLCHAIN"
-          archive="$RUNNER_TEMP/openorbis-toolchain.tar.gz"
-          url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/v0.5.4.tar.gz"
-          echo "Downloading OpenOrbis v0.5.4 toolchain..."
+          set -Eeuo pipefail
+          test -f CMakeLists.txt || { echo 'ERROR: CMakeLists.txt is missing from the repository root.' >&2; exit 1; }
+          test -f src/main.c || { echo 'ERROR: src/main.c is missing; the current CMake project requires it.' >&2; exit 1; }
+          echo "Workspace: $GITHUB_WORKSPACE"
+          echo 'C/C++ source files:'
+          find src -type f \( -name '*.c' -o -name '*.cpp' \) -print | sort
+
+      - name: Download and verify OpenOrbis PS4 Toolchain
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sdk="$OO_PS4_TOOLCHAIN"
+          archive="$RUNNER_TEMP/${OPENORBIS_VERSION}.tar.gz"
+          url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/${OPENORBIS_VERSION}.tar.gz"
+
+          echo "Downloading OpenOrbis ${OPENORBIS_VERSION}..."
           curl --fail --location --retry 3 --retry-all-errors "$url" --output "$archive"
-          # Extract only the Linux SDK components used by this build.
-          tar -xzf "$archive" -C "$OO_PS4_TOOLCHAIN" \
-            bin/data bin/linux include lib scripts LICENSE link.x
+
+          rm -rf "$sdk"
+          mkdir -p "$sdk"
+          tar -xzf "$archive" -C "$sdk" bin/data bin/linux include lib scripts LICENSE link.x
 
           for required in \
-            "$OO_PS4_TOOLCHAIN/link.x" \
-            "$OO_PS4_TOOLCHAIN/include" \
-            "$OO_PS4_TOOLCHAIN/lib" \
-            "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
-            "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
-            "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"; do
+            "$sdk/link.x" \
+            "$sdk/include" \
+            "$sdk/lib" \
+            "$sdk/bin/linux/create-fself" \
+            "$sdk/bin/linux/create-gp4"; do
             if [ ! -e "$required" ]; then
-              echo "ERROR: Required OpenOrbis file is missing: $required" >&2
+              echo "ERROR: Required OpenOrbis component missing: $required" >&2
               exit 1
             fi
           done
 
-          chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
-                   "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
-                   "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
-          echo "$OO_PS4_TOOLCHAIN/bin/linux" >> "$GITHUB_PATH"
-          echo "OpenOrbis toolchain files verified."
+          chmod +x "$sdk/bin/linux/create-fself" "$sdk/bin/linux/create-gp4"
+          echo "$sdk/bin/linux" >> "$GITHUB_PATH"
 
-      - name: Check project files
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f CMakeLists.txt || { echo 'ERROR: CMakeLists.txt not found in repository root.' >&2; exit 1; }
-          test -f src/main.c || { echo 'ERROR: src/main.c not found.' >&2; exit 1; }
-          echo 'Repository:' "$GITHUB_WORKSPACE"
-          find src -type f \( -name '*.c' -o -name '*.cpp' \) | sort
+          # LibOrbisPkg publishes the Linux command-line PKG/SFO tool separately.
+          pkgtool_zip="$RUNNER_TEMP/PkgTool.Core-linux-x64-0.2.231.zip"
+          pkgtool_url='https://github.com/maxton/LibOrbisPkg/releases/download/v0.2/PkgTool.Core-linux-x64-0.2.231.zip'
+          curl --fail --location --retry 3 --retry-all-errors "$pkgtool_url" --output "$pkgtool_zip"
+          unzip -oq "$pkgtool_zip" -d "$sdk/bin/linux"
+          chmod +x "$sdk/bin/linux/PkgTool.Core"
+
+          for required in \
+            "$sdk/bin/linux/PkgTool.Core" \
+            "$sdk/bin/data/modules/libc.prx" \
+            "$sdk/bin/data/modules/libSceFios2.prx"; do
+            if [ ! -s "$required" ]; then
+              echo "ERROR: Required packaging/runtime component missing: $required" >&2
+              exit 1
+            fi
+          done
+
+          "$sdk/bin/linux/create-fself" 2>&1 | head -20 || true
+          echo 'OpenOrbis toolchain and packaging tools are present.'
 
       - name: Configure PS4 build
         shell: bash
         run: |
-          set -euo pipefail
-          cmake -S . -B build_ps4 -G Ninja \
+          set -Eeuo pipefail
+          cmake -S . -B build_ps4 \
+            -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
             -DPS4_TARGET=ON \
-            -DOO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
-            -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+            -DOO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN"
 
       - name: Compile PS4 ELF
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           cmake --build build_ps4 --parallel "$(nproc)" 2>&1 | tee build_ps4.log
+
           elf="$GITHUB_WORKSPACE/build_ps4/bin/razr_launcher"
           if [ ! -s "$elf" ]; then
-            echo "ERROR: PS4 ELF was not produced at $elf" >&2
+            echo "ERROR: Expected PS4 ELF was not generated: $elf" >&2
             exit 1
           fi
           file "$elf"
@@ -131,67 +158,89 @@ jobs:
       - name: Convert ELF to PS4 eboot.bin
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           elf="$GITHUB_WORKSPACE/build_ps4/bin/razr_launcher"
           out_dir="$GITHUB_WORKSPACE/build_ps4/package"
           mkdir -p "$out_dir"
+
           "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
             -in "$elf" \
             --out "$out_dir/razr_launcher.oelf" \
             --eboot "$out_dir/eboot.bin" \
-            --paid 0x3800000000000011
-          test -s "$out_dir/eboot.bin" || { echo 'ERROR: create-fself did not produce eboot.bin.' >&2; exit 1; }
+            --paid "$PAID"
+
+          if [ ! -s "$out_dir/eboot.bin" ]; then
+            echo 'ERROR: create-fself did not produce eboot.bin.' >&2
+            exit 1
+          fi
           file "$out_dir/eboot.bin"
 
-      - name: Stage and create real PS4 PKG
+      - name: Create genuine PS4 PKG
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
           sdk_tools="$OO_PS4_TOOLCHAIN/bin/linux"
           stage="$GITHUB_WORKSPACE/build_ps4/pkg_stage"
           dist="$GITHUB_WORKSPACE/dist"
-          mkdir -p "$stage/sce_sys" "$dist"
+          content_id="IV0000-${TITLE_ID}_00-${CONTENT_LABEL}"
+          sfo="$stage/sce_sys/param.sfo"
+
+          rm -rf "$stage" "$dist"
+          mkdir -p "$stage/sce_sys" "$stage/sce_module" "$dist"
           cp "$GITHUB_WORKSPACE/build_ps4/package/eboot.bin" "$stage/eboot.bin"
 
-          icon=''
+          # These two runtime modules are shipped by OpenOrbis for PS4 homebrew packages.
+          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libc.prx" "$stage/sce_module/libc.prx"
+          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libSceFios2.prx" "$stage/sce_module/libSceFios2.prx"
+
+          # Preserve project assets when present.
+          if [ -d "$GITHUB_WORKSPACE/assets" ]; then
+            cp -a "$GITHUB_WORKSPACE/assets" "$stage/assets"
+          fi
+          if [ -d "$GITHUB_WORKSPACE/ps4_project/assets" ]; then
+            mkdir -p "$stage/assets"
+            cp -a "$GITHUB_WORKSPACE/ps4_project/assets/." "$stage/assets/"
+          fi
+
+          # Prefer a project-provided icon. Generate a simple valid PNG only when none exists.
+          icon_source=''
           for candidate in \
             ps4_project/sce_sys/icon0.png \
             ps4_project/icon0.png \
             assets/icon0.png \
             assets/images/icon0.png; do
-            if [ -f "$candidate" ]; then icon="$candidate"; break; fi
+            if [ -s "$GITHUB_WORKSPACE/$candidate" ]; then
+              icon_source="$GITHUB_WORKSPACE/$candidate"
+              break
+            fi
           done
 
-          if [ -n "$icon" ]; then
-            cp "$icon" "$stage/sce_sys/icon0.png"
+          if [ -n "$icon_source" ]; then
+            cp "$icon_source" "$stage/sce_sys/icon0.png"
           else
-            echo 'No project icon found; generating a clearly generic fallback icon for this test package.'
-            python3 - <<'PY'
+            python3 - "$stage/sce_sys/icon0.png" <<'PY'
           from PIL import Image, ImageDraw, ImageFont
-          image = Image.new('RGB', (512, 512), (12, 15, 22))
+          import sys
+
+          output = sys.argv[1]
+          image = Image.new("RGB", (512, 512), (10, 13, 20))
           draw = ImageDraw.Draw(image)
-          draw.rounded_rectangle((28, 28, 484, 484), radius=54, outline=(34, 115, 210), width=12)
-          draw.line((70, 365, 440, 145), fill=(225, 48, 65), width=14)
+          draw.rounded_rectangle((20, 20, 492, 492), radius=48, outline=(35, 105, 190), width=10)
+          draw.line((74, 365, 438, 145), fill=(210, 42, 58), width=14)
           try:
-              font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 88)
+              font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 88)
           except OSError:
               font = ImageFont.load_default()
-          text = 'RAZR'
-          box = draw.textbbox((0, 0), text, font=font)
-          x = (512 - (box[2] - box[0])) // 2
-          y = (512 - (box[3] - box[1])) // 2 - 18
-          draw.text((x, y), text, font=font, fill=(240, 243, 248), stroke_width=1)
-          image.save('build_ps4/pkg_stage/sce_sys/icon0.png', format='PNG', optimize=True)
+          label = "RAZR"
+          bounds = draw.textbbox((0, 0), label, font=font)
+          x = (512 - (bounds[2] - bounds[0])) // 2
+          y = (512 - (bounds[3] - bounds[1])) // 2 - 18
+          draw.text((x, y), label, font=font, fill=(245, 247, 250))
+          image.save(output, format="PNG", optimize=True)
           PY
           fi
 
-          # Copy optional user-owned runtime assets into the application package.
-          if [ -d assets ]; then cp -a assets "$stage/"; fi
-          if [ -d ps4_project/assets ]; then cp -a ps4_project/assets "$stage/"; fi
-          if [ -d ps4_project/sce_module ]; then cp -a ps4_project/sce_module "$stage/"; fi
-
-          content_id="IV0000-${TITLE_ID}_00-${CONTENT_LABEL}"
-          sfo="$stage/sce_sys/param.sfo"
+          # Create SFO with the documented LibOrbisPkg CLI, rather than writing text as param.sfo.
           "$sdk_tools/PkgTool.Core" sfo_new "$sfo"
           set_sfo() {
             "$sdk_tools/PkgTool.Core" sfo_setentry "$sfo" "$1" --type "$2" --maxsize "$3" --value "$4"
@@ -207,45 +256,74 @@ jobs:
           set_sfo TITLE_ID Utf8 12 "$TITLE_ID"
           set_sfo VERSION Utf8 8 "$APP_VERSION"
 
-          # OpenOrbis' documented packaging flow: create a GP4 project, then build it.
-          files="$(cd "$stage" && find . -type f ! -name 'pkg.gp4' -printf '%P ' | sed 's/[[:space:]]*$//')"
-          test -n "$files" || { echo 'ERROR: package staging directory is empty.' >&2; exit 1; }
-          (cd "$stage" && "$sdk_tools/create-gp4" -out pkg.gp4 --content-id="$content_id" --files "$files")
-          (cd "$stage" && "$sdk_tools/PkgTool.Core" pkg_build pkg.gp4 "$dist")
+          # create-gp4 expects a whitespace-separated file list relative to the staging directory.
+          mapfile -t package_files < <(cd "$stage" && find . -type f -printf '%P\n' | sort)
+          if [ "${#package_files[@]}" -eq 0 ]; then
+            echo 'ERROR: No files were staged for the package.' >&2
+            exit 1
+          fi
+          for item in "${package_files[@]}"; do
+            case "$item" in
+              *[[:space:]]*) echo "ERROR: Package file path contains whitespace and cannot be passed safely to create-gp4: $item" >&2; exit 1 ;;
+            esac
+          done
+          files_argument="$(printf '%s ' "${package_files[@]}")"
+          gp4="$dist/${content_id}.gp4"
+          (cd "$stage" && "$sdk_tools/create-gp4" -out "$gp4" --content-id="$content_id" --files "$files_argument")
+
+          # Official OpenOrbis sample build flow: create-gp4, then PkgTool.Core pkg_build.
+          "$sdk_tools/PkgTool.Core" pkg_build "$gp4" "$dist"
 
           pkg="$dist/${content_id}.pkg"
           if [ ! -s "$pkg" ]; then
-            echo "ERROR: PkgTool did not create the expected package: $pkg" >&2
-            find "$dist" -maxdepth 1 -type f -ls
+            echo "ERROR: PkgTool.Core did not create the expected PKG: $pkg" >&2
+            find "$dist" -maxdepth 1 -type f -printf '%f %s bytes\n' || true
             exit 1
           fi
-          magic="$(od -An -tx1 -N4 "$pkg" | tr -d ' \n')"
-          if [ "$magic" != '7f504b47' ]; then
-            echo "ERROR: Output does not have the PS4 PKG signature (found $magic). Refusing to publish it as a PS4 package." >&2
-            exit 1
-          fi
+
+          # Confirm the PS4 PKG header and embedded Content ID; do not accept a TAR/ZIP renamed to .pkg.
+          python3 - "$pkg" "$content_id" <<'PY'
+          from pathlib import Path
+          import sys
+
+          pkg = Path(sys.argv[1])
+          expected_content_id = sys.argv[2]
+          data = pkg.read_bytes()
+          if len(data) < 0x1000:
+              raise SystemExit("ERROR: PKG is smaller than a PS4 package header.")
+          if data[:4] != bytes.fromhex("7f434e54"):
+              raise SystemExit(f"ERROR: Invalid PS4 PKG magic: {data[:4].hex()}")
+          actual_content_id = data[0x40:0x40 + 36].decode("ascii", errors="replace").rstrip("\x00")
+          if actual_content_id != expected_content_id:
+              raise SystemExit(f"ERROR: PKG Content ID mismatch: {actual_content_id!r}")
+          print(f"Validated PS4 PKG header and Content ID: {actual_content_id}")
+          print(f"Package size: {len(data)} bytes")
+          PY
+
           sha256sum "$pkg" | tee "$dist/SHA256SUMS.txt"
-          ls -lh "$pkg"
+          ls -lh "$pkg" "$gp4"
 
       - name: Upload PS4 PKG artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: RAZR-Launcher-PS4-PKG-${{ github.run_number }}-${{ inputs.build_type || 'Release' }}
+          name: RAZR-Launcher-PS4-PKG-${{ github.run_number }}-${{ github.event.inputs.build_type || 'Release' }}
           path: |
             dist/*.pkg
+            dist/*.gp4
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload build logs and intermediate files
+      - name: Upload build diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: RAZR-Launcher-Build-Diagnostics-${{ github.run_number }}
           path: |
             build_ps4.log
             build_ps4/CMakeCache.txt
-            build_ps4/build.ninja
             build_ps4/package/**
+            build_ps4/pkg_stage/**
+            dist/**
           if-no-files-found: warn
           retention-days: 14
