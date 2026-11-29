@@ -102,9 +102,10 @@ jobs:
 
           rm -rf "$sdk"
           mkdir -p "$sdk"
-          # The release archive contains the SDK tree at its root. Extract the
-          # complete archive instead of listing paths that tar cannot match.
-          tar -xzf "$archive" -C "$sdk"
+          # The upstream release workflow prefixes archive entries with
+          # OpenOrbis/PS4Toolchain/. Strip those two directory components so
+          # link.x, include/, lib/, and bin/ land directly in the SDK root.
+          tar -xzf "$archive" -C "$sdk" --strip-components=2
 
           for required in \
             "$sdk/link.x" \
