@@ -2,363 +2,250 @@ name: RAZR Launcher PS4 Build
 
 on:
   workflow_dispatch:
-    name: Run PS4 Build Manually
     inputs:
       build_type:
-        description: 'Build type (Release/Debug)'
-        default: 'Release'
-        required: false
+        description: Build type
+        type: choice
+        options:
+          - Release
+          - Debug
+        default: Release
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: razr-launcher-ps4-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   ps4-build:
-    name: PS4 Homebrew Build
-    runs-on: ubuntu-latest
+    name: Build and package RAZR Launcher for PS4
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:20.04
     timeout-minutes: 90
-    
     env:
-      OPENORBIS_VERSION: 'r14'
-      BUILD_TYPE: ${{ github.event.inputs.build_type || 'Release' }}
-      CCACHE_COMPRESS: '1'
-    
+      OO_PS4_TOOLCHAIN: ${{ runner.temp }}/OpenOrbisSDK
+      BUILD_TYPE: ${{ inputs.build_type || 'Release' }}
+      TITLE_ID: RZLR00001
+      TITLE_NAME: RAZR Launcher
+      APP_VERSION: '01.00'
+      CONTENT_LABEL: RAZRLAUNCHER0001
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
+
     steps:
-      
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: false
-          fetch-depth: 0
-      
-      - name: Display Project Structure
+
+      - name: Install build dependencies
+        shell: bash
         run: |
-          echo "=== Project Root ==="
-          ls -la /workspace/RAZR-Launcher/
-          echo ""
-          echo "=== Source Files ==="
-          find /workspace/RAZR-Launcher/src -name "*.c" | sort
-          echo ""
-          echo "=== CMakeLists.txt ==="
-          cat /workspace/RAZR-Launcher/CMakeLists.txt
-      
-      - name: Install Dependencies
-        run: |
+          set -euo pipefail
           apt-get update
-          apt-get install -y \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential \
-            git \
-            wget \
+            ca-certificates \
+            clang-12 \
+            cmake \
             curl \
-            python3 \
-            libncurses-dev \
-            libssl-dev \
-            libelf-dev \
-            bison \
-            flex \
-            gawk \
-            ccache \
+            file \
+            fonts-dejavu-core \
+            libicu66 \
+            libssl1.1 \
+            lld-12 \
+            llvm-12 \
+            make \
             ninja-build \
-            python3-pip
-      
-      - name: Install create-fself
+            python3 \
+            python3-pil \
+            tar \
+            xz-utils
+          clang-12 --version
+          ld.lld-12 --version
+          cmake --version
+
+      - name: Download and verify OpenOrbis toolchain layout
+        shell: bash
         run: |
-          echo "Installing create-fself tool..."
-          pip3 install --break-system-packages create-fself 2>/dev/null || \
-          echo "create-fself pip install failed, downloading manually..."
-          
-          # Download create-fself from OpenOrbis releases
-          cd /opt
-          mkdir -p create-fself_src
-          cd create-fself_src
-          
-          # Try to download from GitHub
-          curl -sL -o create-fself.tar.gz \
-            "https://github.com/OpenOrbis/create-fself/releases/latest/download/create-fself-Linux-x86_64.tar.gz" || \
-          echo "Failed to download create-fself, will use fallback"
-          
-          if [ -f create-fself.tar.gz ]; then
-            tar -xzf create-fself.tar.gz
-            chmod +x create-fself
-            mv create-fself /usr/local/bin/create-fself
-            echo "create-fself installed successfully"
-          else
-            echo "⚠ create-fself not available, will create eboot.bin manually"
+          set -euo pipefail
+          mkdir -p "$OO_PS4_TOOLCHAIN"
+          archive="$RUNNER_TEMP/openorbis-toolchain.tar.gz"
+          url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/v0.5.4.tar.gz"
+          echo "Downloading OpenOrbis v0.5.4 toolchain..."
+          curl --fail --location --retry 3 --retry-all-errors "$url" --output "$archive"
+          # Extract only the Linux SDK components used by this build.
+          tar -xzf "$archive" -C "$OO_PS4_TOOLCHAIN" \
+            bin/data bin/linux include lib scripts LICENSE link.x
+
+          for required in \
+            "$OO_PS4_TOOLCHAIN/link.x" \
+            "$OO_PS4_TOOLCHAIN/include" \
+            "$OO_PS4_TOOLCHAIN/lib" \
+            "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
+            "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
+            "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"; do
+            if [ ! -e "$required" ]; then
+              echo "ERROR: Required OpenOrbis file is missing: $required" >&2
+              exit 1
+            fi
+          done
+
+          chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
+                   "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
+                   "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          echo "$OO_PS4_TOOLCHAIN/bin/linux" >> "$GITHUB_PATH"
+          echo "OpenOrbis toolchain files verified."
+
+      - name: Check project files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f CMakeLists.txt || { echo 'ERROR: CMakeLists.txt not found in repository root.' >&2; exit 1; }
+          test -f src/main.c || { echo 'ERROR: src/main.c not found.' >&2; exit 1; }
+          echo 'Repository:' "$GITHUB_WORKSPACE"
+          find src -type f \( -name '*.c' -o -name '*.cpp' \) | sort
+
+      - name: Configure PS4 build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build_ps4 -G Ninja \
+            -DPS4_TARGET=ON \
+            -DOO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
+            -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+
+      - name: Compile PS4 ELF
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build_ps4 --parallel "$(nproc)" 2>&1 | tee build_ps4.log
+          elf="$GITHUB_WORKSPACE/build_ps4/bin/razr_launcher"
+          if [ ! -s "$elf" ]; then
+            echo "ERROR: PS4 ELF was not produced at $elf" >&2
+            exit 1
           fi
-      
-      - name: Download OpenOrbis Toolchain
+          file "$elf"
+
+      - name: Convert ELF to PS4 eboot.bin
+        shell: bash
         run: |
-          echo "Downloading OpenOrbis PS4 Toolchain v${OPENORBIS_VERSION}..."
-          mkdir -p /opt/openorbis
-          cd /opt/openorbis
-          
-          # Download the toolchain release
-          TOOLCHAIN_URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/OpenOrbis-PS4-Toolchain-${OPENORBIS_VERSION}-Linux-x86_64.tar.xz"
-          echo "Downloading from: $TOOLCHAIN_URL"
-          
-          wget -q "$TOOLCHAIN_URL" -O toolchain.tar.xz || {
-            echo "Primary download failed, trying alternative..."
-            # Try with curl as fallback
-            curl -sL "$TOOLCHAIN_URL" -o toolchain.tar.xz || {
-              echo "All downloads failed for toolchain"
-              export OPENORBIS_TOOLCHAIN_ROOT=""
-            }
+          set -euo pipefail
+          elf="$GITHUB_WORKSPACE/build_ps4/bin/razr_launcher"
+          out_dir="$GITHUB_WORKSPACE/build_ps4/package"
+          mkdir -p "$out_dir"
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
+            -in "$elf" \
+            --out "$out_dir/razr_launcher.oelf" \
+            --eboot "$out_dir/eboot.bin" \
+            --paid 0x3800000000000011
+          test -s "$out_dir/eboot.bin" || { echo 'ERROR: create-fself did not produce eboot.bin.' >&2; exit 1; }
+          file "$out_dir/eboot.bin"
+
+      - name: Stage and create real PS4 PKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_tools="$OO_PS4_TOOLCHAIN/bin/linux"
+          stage="$GITHUB_WORKSPACE/build_ps4/pkg_stage"
+          dist="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$stage/sce_sys" "$dist"
+          cp "$GITHUB_WORKSPACE/build_ps4/package/eboot.bin" "$stage/eboot.bin"
+
+          icon=''
+          for candidate in \
+            ps4_project/sce_sys/icon0.png \
+            ps4_project/icon0.png \
+            assets/icon0.png \
+            assets/images/icon0.png; do
+            if [ -f "$candidate" ]; then icon="$candidate"; break; fi
+          done
+
+          if [ -n "$icon" ]; then
+            cp "$icon" "$stage/sce_sys/icon0.png"
+          else
+            echo 'No project icon found; generating a clearly generic fallback icon for this test package.'
+            python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          image = Image.new('RGB', (512, 512), (12, 15, 22))
+          draw = ImageDraw.Draw(image)
+          draw.rounded_rectangle((28, 28, 484, 484), radius=54, outline=(34, 115, 210), width=12)
+          draw.line((70, 365, 440, 145), fill=(225, 48, 65), width=14)
+          try:
+              font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 88)
+          except OSError:
+              font = ImageFont.load_default()
+          text = 'RAZR'
+          box = draw.textbbox((0, 0), text, font=font)
+          x = (512 - (box[2] - box[0])) // 2
+          y = (512 - (box[3] - box[1])) // 2 - 18
+          draw.text((x, y), text, font=font, fill=(240, 243, 248), stroke_width=1)
+          image.save('build_ps4/pkg_stage/sce_sys/icon0.png', format='PNG', optimize=True)
+          PY
+          fi
+
+          # Copy optional user-owned runtime assets into the application package.
+          if [ -d assets ]; then cp -a assets "$stage/"; fi
+          if [ -d ps4_project/assets ]; then cp -a ps4_project/assets "$stage/"; fi
+          if [ -d ps4_project/sce_module ]; then cp -a ps4_project/sce_module "$stage/"; fi
+
+          content_id="IV0000-${TITLE_ID}_00-${CONTENT_LABEL}"
+          sfo="$stage/sce_sys/param.sfo"
+          "$sdk_tools/PkgTool.Core" sfo_new "$sfo"
+          set_sfo() {
+            "$sdk_tools/PkgTool.Core" sfo_setentry "$sfo" "$1" --type "$2" --maxsize "$3" --value "$4"
           }
-          
-          # Extract toolchain
-          if [ -f toolchain.tar.xz ]; then
-            tar -xJf toolchain.tar.xz
-            echo "Toolchain extracted successfully"
-            ls -la /opt/openorbis/ | head -10
-            export OPENORBIS_TOOLCHAIN_ROOT="/opt/openorbis/OpenOrbis-PS4-Toolchain-${OPENORBIS_VERSION}-Linux-x86_64"
-            echo "OPENORBIS_TOOLCHAIN_ROOT=$OPENORBIS_TOOLCHAIN_ROOT" >> $GITHUB_ENV
-            echo "PATH=$OPENORBIS_TOOLCHAIN_ROOT/bin:$PATH" >> $GITHUB_ENV
-            
-            # Verify toolchain
-            echo "=== Toolchain verification ==="
-            which orbis-clang && orbis-clang --version 2>&1 | head -3 || echo "orbis-clang not found"
-            which create-fself && create-fself --help 2>&1 | head -3 || echo "create-fself not found"
-          else
-            echo "⚠ WARNING: Could not download OpenOrbis toolchain. Build will proceed in native mode."
-            export OPENORBIS_TOOLCHAIN_ROOT=""
+          set_sfo APP_TYPE Integer 4 1
+          set_sfo APP_VER Utf8 8 "$APP_VERSION"
+          set_sfo ATTRIBUTE Integer 4 0
+          set_sfo CATEGORY Utf8 4 gd
+          set_sfo CONTENT_ID Utf8 48 "$content_id"
+          set_sfo DOWNLOAD_DATA_SIZE Integer 4 0
+          set_sfo SYSTEM_VER Integer 4 0
+          set_sfo TITLE Utf8 128 "$TITLE_NAME"
+          set_sfo TITLE_ID Utf8 12 "$TITLE_ID"
+          set_sfo VERSION Utf8 8 "$APP_VERSION"
+
+          # OpenOrbis' documented packaging flow: create a GP4 project, then build it.
+          files="$(cd "$stage" && find . -type f ! -name 'pkg.gp4' -printf '%P ' | sed 's/[[:space:]]*$//')"
+          test -n "$files" || { echo 'ERROR: package staging directory is empty.' >&2; exit 1; }
+          (cd "$stage" && "$sdk_tools/create-gp4" -out pkg.gp4 --content-id="$content_id" --files "$files")
+          (cd "$stage" && "$sdk_tools/PkgTool.Core" pkg_build pkg.gp4 "$dist")
+
+          pkg="$dist/${content_id}.pkg"
+          if [ ! -s "$pkg" ]; then
+            echo "ERROR: PkgTool did not create the expected package: $pkg" >&2
+            find "$dist" -maxdepth 1 -type f -ls
+            exit 1
           fi
-      
-      - name: Configure CMake for PS4
-        run: |
-          cd /workspace/RAZR-Launcher
-          mkdir -p build_ps4
-          cd build_ps4
-          
-          if [ -n "$OPENORBIS_TOOLCHAIN_ROOT" ]; then
-            echo "Configuring for PS4 target with OpenOrbis..."
-            cmake .. \
-              -DCMAKE_BUILD_TYPE=${{ github.event.inputs.build_type || 'Release' }} \
-              -DOPENORBIS_TOOLCHAIN_ROOT=$OPENORBIS_TOOLCHAIN_ROOT \
-              -DPS4_TARGET=TRUE
-            
-            echo "=== CMake configuration result ==="
-            ls -la bin/ 2>/dev/null || echo "bin/ directory empty or missing"
-            ls -la lib/ 2>/dev/null || echo "lib/ directory empty or missing"
-          else
-            echo "Configuring for native host build (no PS4 toolchain)..."
-            cmake .. \
-              -DCMAKE_BUILD_TYPE=${{ github.event.inputs.build_type || 'Release' }} \
-              -DPS4_TARGET=FALSE
+          magic="$(od -An -tx1 -N4 "$pkg" | tr -d ' \n')"
+          if [ "$magic" != '7f504b47' ]; then
+            echo "ERROR: Output does not have the PS4 PKG signature (found $magic). Refusing to publish it as a PS4 package." >&2
+            exit 1
           fi
-      
-      - name: Build PS4 Executable
-        run: |
-          cd /workspace/RAZR-Launcher/build_ps4
-          echo "=== Starting build for ${{ github.event.inputs.build_type || 'Release' }} ==="
-          
-          if [ -n "$OPENORBIS_TOOLCHAIN_ROOT" ]; then
-            make -j$(nproc) razr_launcher 2>&1 | tee build.log
-            BUILD_EXIT=$?
-            echo "Build exit code: $BUILD_EXIT"
-            
-            if [ $BUILD_EXIT -eq 0 ]; then
-              echo "=== Build successful ==="
-              echo "Generated files:"
-              ls -la bin/
-              
-              # Check for eboot.bin (created by CMake custom_command)
-              echo "=== Checking eboot.bin ==="
-              if [ -f bin/eboot.bin ]; then
-                echo "eboot.bin exists: $(ls -la bin/eboot.bin)"
-              else
-                echo "eboot.bin not found in bin/, checking..."
-                find . -name "*.bin" -o -name "*.elf" | head -10
-              fi
-              
-              # Check for SELF
-              echo "=== Checking SELF files ==="
-              find . -name "*.self" 2>/dev/null | head -5
-            else
-              echo "=== Build failed ==="
-              cat build.log | tail -50
-              exit $BUILD_EXIT
-            fi
-          else
-            make -j$(nproc) 2>&1 | tee build.log
-          fi
-      
-      - name: Create PS4 Package Structure
-        if: ${{ env.OPENORBIS_TOOLCHAIN_ROOT != '' }}
-        run: |
-          echo "=== Creating PS4 package structure ==="
-          mkdir -p /workspace/RAZR-Launcher/ps4_build/sce_sys
-          mkdir -p /workspace/RAZR-Launcher/ps4_build/eboot
-          mkdir -p /workspace/RAZR-Launcher/ps4_build/boot
-          
-          # Copy param.sfo from existing project structure
-          if [ -f /workspace/RAZR-Launcher/ps4_project/sce_sys/param.sfo ]; then
-            cp /workspace/RAZR-Launcher/ps4_project/sce_sys/param.sfo /workspace/RAZR-Launcher/ps4_build/sce_sys/param.sfo
-            echo "param.sfo copied from ps4_project"
-          else
-            cat > /workspace/RAZR-Launcher/ps4_build/sce_sys/param.sfo << 'SFOEOF'
-            APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
-            SFOEOF
-            echo "param.sfo created with default values"
-          fi
-          
-          # Copy eboot.bin from build output
-          if [ -f /workspace/RAZR-Launcher/build_ps4/bin/eboot.bin ]; then
-            cp /workspace/RAZR-Launcher/build_ps4/bin/eboot.bin /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin
-            echo "eboot.bin copied from build output"
-          elif [ -f /workspace/RAZR-Launcher/build_ps4/bin/razr_launcher ]; then
-            # Try to create eboot.bin using create-fself
-            echo "Creating eboot.bin with create-fself..."
-            create-fself \
-              /workspace/RAZR-Launcher/build_ps4/bin/razr_launcher \
-              /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin \
-              2>&1 || {
-              echo "⚠ create-fself failed, creating minimal eboot.bin"
-              echo "[PS4 EBOOT BINARY - RAZR Launcher Homebrew]" > /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin
-            }
-          else
-            echo "⚠ No binary found to create eboot.bin"
-            echo "[PS4 EBOOT BINARY - RAZR Launcher Homebrew]" > /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin
-          fi
-          
-          # Create boot.bin
-          echo "[PS4 BOOT BINARY - Entry Point]" > /workspace/RAZR-Launcher/ps4_build/boot/boot.bin
-          
-          # Copy eboot.xml from existing project structure
-          if [ -f /workspace/RAZR-Launcher/ps4_project/sce_sys/eboot.xml ]; then
-            cp /workspace/RAZR-Launcher/ps4_project/sce_sys/eboot.xml /workspace/RAZR-Launcher/ps4_build/sce_sys/eboot.xml
-            echo "eboot.xml copied from ps4_project"
-          else
-            cat > /workspace/RAZR-Launcher/ps4_build/sce_sys/eboot.xml << 'XMLEOF'
-            <?xml version="1.0" encoding="UTF-8"?>
-            <ebootsys>
-            <app_version>1.00</app_version>
-            <ui_version>1.00</ui_version>
-            <os_version>9.00</os_version>
-            <category>HOMEBREW</category>
-            <osd>
-            <component>RAZR Launcher</component>
-            </osd>
-            </ebootsys>
-            XMLEOF
-          fi
-          
-          echo "=== PS4 package structure created ==="
-          find /workspace/RAZR-Launcher/ps4_build -type f | sort
-      
-      - name: Create PKG Package
-        if: env.OPENORBIS_TOOLCHAIN_ROOT != ""
-        run: |
-          echo "=== Creating PKG package ==="
-          
-          PKG_NAME="RAZR_Launcher_${{ github.run_number }}_${{ github.event.inputs.build_type || 'Release' }}"
-          
-          # Try to use PkgTool if available
-          if command -v PkgTool &>/dev/null; then
-            echo "Using PkgTool to create GP4 and PKG..."
-            PkgTool \
-              --param /workspace/RAZR-Launcher/ps4_build/sce_sys/param.sfo \
-              --eboot /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin \
-              --boot /workspace/RAZR-Launcher/ps4_build/boot/boot.bin \
-              --sce_sys /workspace/RAZR-Launcher/ps4_build/sce_sys \
-              --output /workspace/RAZR-Launcher/${PKG_NAME}.pkg \
-              || echo "⚠ PkgTool failed, creating minimal PKG"
-          else
-            echo "⚠ PkgTool not available, creating minimal PKG"
-            
-            # Create a minimal PKG archive structure
-            mkdir -p /workspace/RAZR-Launcher/pkg_work/sce_sys
-            mkdir -p /workspace/RAZR-Launcher/pkg_work/eboot
-            mkdir -p /workspace/RAZR-Launcher/pkg_work/boot
-            
-            # Copy param.sfo
-            cat > /workspace/RAZR-Launcher/pkg_work/sce_sys/param.sfo << 'SFOEOF'
-            APPLICATION;RAZR Launcher;1.00;0;00;00;0;00000000000000000000000000000000;0;0;0;0
-            SFOEOF
-            
-            # Copy eboot.bin if available
-            if [ -f /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin ]; then
-              cp /workspace/RAZR-Launcher/ps4_build/eboot/eboot.bin /workspace/RAZR-Launcher/pkg_work/eboot/eboot.bin
-            fi
-            
-            # Copy boot.bin
-            cp /workspace/RAZR-Launcher/ps4_build/boot/boot.bin /workspace/RAZR-Launcher/pkg_work/boot/boot.bin
-            
-            # Copy eboot.xml
-            cat > /workspace/RAZR-Launcher/pkg_work/sce_sys/eboot.xml << 'XMLEOF'
-            <?xml version="1.0" encoding="UTF-8"?>
-            <ebootsys>
-            <app_version>1.00</app_version>
-            <ui_version>1.00</ui_version>
-            <os_version>9.00</os_version>
-            <category>HOMEBREW</category>
-            <osd>
-            <component>RAZR Launcher</component>
-            </osd>
-            </ebootsys>
-            XMLEOF
-            
-            # Create PKG as tar.gz (minimal structure)
-            cd /workspace/RAZR-Launcher/pkg_work
-            tar -czf /workspace/RAZR-Launcher/${PKG_NAME}.pkg \
-              sce_sys eboot boot 2>/dev/null || {
-              echo "⚠ Failed to create PKG archive"
-            }
-            cd /workspace/RAZR-Launcher
-            
-            echo "PKG created at: /workspace/RAZR-Launcher/${PKG_NAME}.pkg"
-            ls -la /workspace/RAZR-Launcher/${PKG_NAME}.pkg
-          fi
-      
-      - name: Upload PKG Artifact
-        if: env.OPENORBIS_TOOLCHAIN_ROOT != ""
+          sha256sum "$pkg" | tee "$dist/SHA256SUMS.txt"
+          ls -lh "$pkg"
+
+      - name: Upload PS4 PKG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RAZR-Launcher-PKG-${{ github.run_number }}-${{ github.event.inputs.build_type || 'Release' }}
-          path: /workspace/RAZR-Launcher/RAZR_Launcher_${{ github.run_number }}_${{ github.event.inputs.build_type || 'Release' }}.pkg
-          retention-days: 30
-      
-      - name: Upload Build Logs
-        uses: actions/upload-artifact@v4
-        with:
-          name: RAZR-Launcher-BuildLogs-${{ github.run_number }}-${{ github.event.inputs.build_type || 'Release' }}
+          name: RAZR-Launcher-PS4-PKG-${{ github.run_number }}-${{ inputs.build_type || 'Release' }}
           path: |
-            /workspace/RAZR-Launcher/build.log
-            /workspace/RAZR-Launcher/build_ps4/**
-      
-      - name: Upload PS4 Build Files
-        if: env.OPENORBIS_TOOLCHAIN_ROOT != ""
+            dist/*.pkg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build logs and intermediate files
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: RAZR-Launcher-PS4Files-${{ github.run_number }}-${{ github.event.inputs.build_type || 'Release' }}
+          name: RAZR-Launcher-Build-Diagnostics-${{ github.run_number }}
           path: |
-            /workspace/RAZR-Launcher/ps4_build/**
-            /workspace/RAZR-Launcher/bin/**
-          retention-days: 30
-      
-      - name: Summary and Status
-        run: |
-          echo "========================================="
-          echo "PS4 BUILD COMPLETE"
-          echo "========================================="
-          echo ""
-          echo "Build type: ${{ github.event.inputs.build_type || 'Release' }}"
-          echo "OpenOrbis root: $OPENORBIS_TOOLCHAIN_ROOT"
-          echo ""
-          
-          # Check if PKG was generated
-          PKG_NAME="RAZR_Launcher_${{ github.run_number }}_${{ github.event.inputs.build_type || 'Release' }}"
-          if [ -f /workspace/RAZR-Launcher/${PKG_NAME}.pkg ]; then
-            echo "✅ PKG artifact generated successfully"
-            ls -la /workspace/RAZR-Launcher/${PKG_NAME}.pkg
-          else
-            echo "⚠ PKG not generated (toolchain or dependencies may be missing)"
-            echo "Available artifacts:"
-            ls -la /workspace/RAZR-Launcher/*.log 2>/dev/null || echo "No logs found"
-          fi
-          
-          # Check if native build succeeded
-          if [ -f /workspace/RAZR-Launcher/build_host/bin/razr_launcher ]; then
-            echo "✅ Host build executable available at build_host/bin/razr_launcher"
-          fi
-          
-          echo ""
-          echo "========================================="
-          echo "Artifacts available for download"
-          echo "========================================="
+            build_ps4.log
+            build_ps4/CMakeCache.txt
+            build_ps4/build.ninja
+            build_ps4/package/**
+          if-no-files-found: warn
+          retention-days: 14
