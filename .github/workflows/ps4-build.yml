@@ -88,15 +88,23 @@ jobs:
         run: |
           set -Eeuo pipefail
           sdk="$OO_PS4_TOOLCHAIN"
-          archive="$RUNNER_TEMP/${OPENORBIS_VERSION}.tar.gz"
+          archive="$RUNNER_TEMP/toolchain-llvm-18.tar.gz"
           url="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OPENORBIS_VERSION}/toolchain-llvm-18.tar.gz"
+          expected_sha256="3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526"
 
           echo "Downloading OpenOrbis ${OPENORBIS_VERSION}..."
           curl --fail --location --retry 3 "$url" --output "$archive"
 
+          echo "$expected_sha256  $archive" | sha256sum --check --status || {
+            echo 'ERROR: OpenOrbis archive SHA-256 does not match the official v0.5.4 asset.' >&2
+            exit 1
+          }
+
           rm -rf "$sdk"
           mkdir -p "$sdk"
-          tar -xzf "$archive" -C "$sdk" bin/data bin/linux include lib scripts LICENSE link.x
+          # The release archive contains the SDK tree at its root. Extract the
+          # complete archive instead of listing paths that tar cannot match.
+          tar -xzf "$archive" -C "$sdk"
 
           for required in \
             "$sdk/link.x" \
